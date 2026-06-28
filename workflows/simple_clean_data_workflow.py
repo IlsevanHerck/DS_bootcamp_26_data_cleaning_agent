@@ -69,6 +69,7 @@ def reasoning_node(state: DataState) -> DataState:
         "You are a data science assistant. "
         "Given this dataset summary, decide which single action is most appropriate: "
         "'clean_missing', 'remove_outliers', or 'remove_outliers_and_clean_missing'.\n\n"
+        "Check all 3 options before making a decision.\n\n"
         f"{state['summary']}\n\n"
         "Respond only with one of: clean_missing, remove_outliers, remove_outliers_and_clean_missing."
     )
