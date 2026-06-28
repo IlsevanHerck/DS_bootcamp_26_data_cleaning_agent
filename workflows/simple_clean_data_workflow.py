@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 class DataState(TypedDict):
     csv_path: str
     df: pd.DataFrame
-    action: Literal["clean_missing", "remove_outliers", "both"]
+    action: Literal["clean_missing", "remove_outliers", "remove_outliers_and_clean_missing"]
     summary: str
 
 
@@ -68,12 +68,12 @@ def reasoning_node(state: DataState) -> DataState:
     prompt = (
         "You are a data science assistant. "
         "Given this dataset summary, decide which single action is most appropriate: "
-        "'clean_missing', 'remove_outliers', or 'both'.\n\n"
+        "'clean_missing', 'remove_outliers', or 'remove_outliers_and_clean_missing'.\n\n"
         f"{state['summary']}\n\n"
-        "Respond only with one of: clean_missing, remove_outliers, both."
+        "Respond only with one of: clean_missing, remove_outliers, remove_outliers_and_clean_missing."
     )
     decision = llm.invoke(prompt).content.strip().lower()
-    if decision not in ["clean_missing", "remove_outliers", "both"]:
+    if decision not in ["clean_missing", "remove_outliers", "remove_outliers_and_clean_missing"]:
         decision = "none"
     state["action"] = decision
     return state
@@ -105,6 +105,31 @@ def remove_outliers(state: DataState) -> DataState:
     return state
 
 
+def remove_outliers_and_fill_missing_data(state: DataState) -> DataState:
+    """Two step process:
+    1. Remove outliers using IQR method;
+    2. Fill missing numeric values with the column mean
+    """
+    df = state["df"].copy()
+    numeric_cols = df.select_dtypes(include="number").columns
+    
+    # Remove outliers
+    for col in numeric_cols:
+        Q1 = df[col].quantile(0.25)
+        Q3 = df[col].quantile(0.75)
+        IQR = Q3 - Q1
+        lower_bound = Q1 - 1.5 * IQR
+        upper_bound = Q3 + 1.5 * IQR
+        df = df[(df[col] >= lower_bound) & (df[col] <= upper_bound)]
+    
+    # Fill missing numbers
+    for col in df.select_dtypes(include="number").columns:
+        df[col] = df[col].fillna(df[col].mean())
+
+    state["df"] = df
+    return state
+
+
 def describe_data(state: DataState) -> DataState:
     """Describe numeric columns after any cleaning."""
     state["summary"] = state["df"].describe().to_string()
@@ -125,6 +150,7 @@ def route_action(state: DataState) -> str:
     mapping = {
         "clean_missing": "handle_missing_values",
         "remove_outliers": "remove_outliers",
+        "remove_outliers_and_clean_missing": "remove_outliers_and_fill_missing_data",
         "none": "describe_data",
     }
     return mapping.get(state["action"], "describe_data")
@@ -141,6 +167,7 @@ workflow.add_node("summarize_data", summarize_data)
 workflow.add_node("reasoning_node", reasoning_node)
 workflow.add_node("handle_missing_values", handle_missing_values)
 workflow.add_node("remove_outliers", remove_outliers)
+workflow.add_node("remove_outliers_and_fill_missing_data", remove_outliers_and_fill_missing_data)
 workflow.add_node("describe_data", describe_data)
 workflow.add_node("output_results", output_results)
 
@@ -150,10 +177,12 @@ workflow.add_edge("summarize_data", "reasoning_node")
 workflow.add_conditional_edges("reasoning_node", route_action, {
     "handle_missing_values": "handle_missing_values",
     "remove_outliers": "remove_outliers",
+    "remove_outliers_and_fill_missing_data": "remove_outliers_and_fill_missing_data",
     "describe_data": "describe_data",
 })
 workflow.add_edge("handle_missing_values", "describe_data")
 workflow.add_edge("remove_outliers", "describe_data")
+workflow.add_edge("remove_outliers_and_fill_missing_data", "describe_data")
 workflow.add_edge("describe_data", "output_results")
 workflow.add_edge("output_results", END)
 
@@ -184,7 +213,7 @@ if __name__ == "__main__":
     save_graph_visualization()
     
     # Run the workflow
-    csv_path = str(PROJECT_ROOT / "data" / "missing.csv")
+    csv_path = str(PROJECT_ROOT / "data" / "missing_and_outliers.csv")
     init_state: DataState = {
         "csv_path": csv_path,
         "df": None,
