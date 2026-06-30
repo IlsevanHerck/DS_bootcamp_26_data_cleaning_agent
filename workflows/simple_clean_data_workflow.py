@@ -1,5 +1,6 @@
-from typing_extensions import TypedDict, Literal
+from typing import Literal, Optional
 import pandas as pd
+from pydantic import BaseModel, ConfigDict
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from dotenv import load_dotenv
@@ -16,11 +17,13 @@ PROJECT_ROOT = Path(__file__).parent.parent
 # 1. Shared State Definition
 # ---------------------------
 
-class DataState(TypedDict):
+class DataState(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     csv_path: str
-    df: pd.DataFrame
-    action: Literal["clean_missing", "remove_outliers", "remove_outliers_and_clean_missing"]
-    summary: str
+    df: Optional[pd.DataFrame] = None
+    action: Literal["clean_missing", "remove_outliers", "remove_outliers_and_clean_missing", "none"] = "none"
+    summary: str = ""
 
 
 # ---------------------------
@@ -34,32 +37,31 @@ llm = ChatOpenAI(model="gpt-4o-mini")
 # 3. Nodes
 # ---------------------------
 
-def load_data(state: DataState) -> DataState:
+def load_data(state: DataState) -> dict:
     """Load CSV into DataFrame."""
-    state["df"] = pd.read_csv(state["csv_path"])
-    return state
+    return {"df": pd.read_csv(state.csv_path)}
 
 
 def summarize_data(state: DataState) -> DataState:
     """Generate comprehensive summary including missing values."""
     parts = []
-    
+
     # 1. Basic statistics
     parts.append("DATA DESCRIPTION:\n")
-    parts.append(state["df"].describe().to_string())
-    
+    parts.append(state.df.describe().to_string())
+
     # 2. Dataset info
     parts.append("\n\nDATA INFO:\n")
     buf = io.StringIO()
-    state["df"].info(buf=buf)
+    state.df.info(buf=buf)
     parts.append(buf.getvalue())
-    
+
     # 3. Explicit missing value counts
     parts.append("\n\nMISSING VALUE COUNTS:\n")
-    missing_counts = state["df"].isnull().sum()
+    missing_counts = state.df.isnull().sum()
     parts.append(missing_counts.to_string())
-    
-    state["summary"] = "\n".join(parts)
+
+    state.summary = "\n".join(parts)
     return state
 
 
@@ -70,30 +72,30 @@ def reasoning_node(state: DataState) -> DataState:
         "Given this dataset summary, decide which single action is most appropriate: "
         "'clean_missing', 'remove_outliers', or 'remove_outliers_and_clean_missing'.\n\n"
         "Check all 3 options before making a decision.\n\n"
-        f"{state['summary']}\n\n"
+        f"{state.summary}\n\n"
         "Respond only with one of: clean_missing, remove_outliers, remove_outliers_and_clean_missing."
     )
     decision = llm.invoke(prompt).content.strip().lower()
     if decision not in ["clean_missing", "remove_outliers", "remove_outliers_and_clean_missing"]:
         decision = "none"
-    state["action"] = decision
+    state.action = decision
     return state
 
 
 def handle_missing_values(state: DataState) -> DataState:
     """Fill missing numeric values with the column mean."""
-    df = state["df"].copy()
+    df = state.df.copy()
     for col in df.select_dtypes(include="number").columns:
         df[col] = df[col].fillna(df[col].mean())
-    state["df"] = df
+    state.df = df
     return state
 
 
 def remove_outliers(state: DataState) -> DataState:
     """Remove outliers using IQR method."""
-    df = state["df"].copy()
+    df = state.df.copy()
     numeric_cols = df.select_dtypes(include="number").columns
-    
+
     for col in numeric_cols:
         Q1 = df[col].quantile(0.25)
         Q3 = df[col].quantile(0.75)
@@ -101,8 +103,8 @@ def remove_outliers(state: DataState) -> DataState:
         lower_bound = Q1 - 1.5 * IQR
         upper_bound = Q3 + 1.5 * IQR
         df = df[(df[col] >= lower_bound) & (df[col] <= upper_bound)]
-    
-    state["df"] = df
+
+    state.df = df
     return state
 
 
@@ -111,9 +113,9 @@ def remove_outliers_and_fill_missing_data(state: DataState) -> DataState:
     1. Remove outliers using IQR method;
     2. Fill missing numeric values with the column mean
     """
-    df = state["df"].copy()
+    df = state.df.copy()
     numeric_cols = df.select_dtypes(include="number").columns
-    
+
     # Remove outliers
     for col in numeric_cols:
         Q1 = df[col].quantile(0.25)
@@ -122,24 +124,24 @@ def remove_outliers_and_fill_missing_data(state: DataState) -> DataState:
         lower_bound = Q1 - 1.5 * IQR
         upper_bound = Q3 + 1.5 * IQR
         df = df[(df[col] >= lower_bound) & (df[col] <= upper_bound)]
-    
+
     # Fill missing numbers
     for col in df.select_dtypes(include="number").columns:
         df[col] = df[col].fillna(df[col].mean())
 
-    state["df"] = df
+    state.df = df
     return state
 
 
 def describe_data(state: DataState) -> DataState:
     """Describe numeric columns after any cleaning."""
-    state["summary"] = state["df"].describe().to_string()
+    state.summary = state.df.describe().to_string()
     return state
 
 
 def output_results(state: DataState):
-    print(f"\n=== ACTION DECIDED: {state['action'].upper()} ===\n")
-    print(state["summary"])
+    print(f"\n=== ACTION DECIDED: {state.action.upper()} ===\n")
+    print(state.summary)
 
 
 # ---------------------------
@@ -154,7 +156,7 @@ def route_action(state: DataState) -> str:
         "remove_outliers_and_clean_missing": "remove_outliers_and_fill_missing_data",
         "none": "describe_data",
     }
-    return mapping.get(state["action"], "describe_data")
+    return mapping.get(state.action, "describe_data")
 
 
 # ---------------------------
@@ -215,10 +217,10 @@ if __name__ == "__main__":
     
     # Run the workflow
     csv_path = str(PROJECT_ROOT / "data" / "missing_and_outliers.csv")
-    init_state: DataState = {
-        "csv_path": csv_path,
-        "df": None,
-        "action": "none",
-        "summary": "",
-    }
+    init_state = DataState(
+        csv_path=csv_path,
+        df=None,
+        action="none",
+        summary="",
+    )
     graph.invoke(init_state)
