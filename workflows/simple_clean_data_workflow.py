@@ -153,10 +153,17 @@ def route_action(state: DataState) -> str:
     mapping = {
         "clean_missing": "handle_missing_values",
         "remove_outliers": "remove_outliers",
-        "remove_outliers_and_clean_missing": "remove_outliers_and_fill_missing_data",
+        "remove_outliers_and_clean_missing": "remove_outliers",
         "none": "describe_data",
     }
-    return mapping.get(state.action, "describe_data")
+    return mapping.get(state["action"], "describe_data")
+
+
+def route_after_outliers(state: DataState) -> str:
+    """After removing outliers, also fill missing values if that was the combined action."""
+    if state["action"] == "remove_outliers_and_clean_missing":
+        return "handle_missing_values"
+    return "describe_data"
 
 
 # ---------------------------
@@ -170,7 +177,6 @@ workflow.add_node("summarize_data", summarize_data)
 workflow.add_node("reasoning_node", reasoning_node)
 workflow.add_node("handle_missing_values", handle_missing_values)
 workflow.add_node("remove_outliers", remove_outliers)
-workflow.add_node("remove_outliers_and_fill_missing_data", remove_outliers_and_fill_missing_data)
 workflow.add_node("describe_data", describe_data)
 workflow.add_node("output_results", output_results)
 
@@ -180,12 +186,13 @@ workflow.add_edge("summarize_data", "reasoning_node")
 workflow.add_conditional_edges("reasoning_node", route_action, {
     "handle_missing_values": "handle_missing_values",
     "remove_outliers": "remove_outliers",
-    "remove_outliers_and_fill_missing_data": "remove_outliers_and_fill_missing_data",
     "describe_data": "describe_data",
 })
 workflow.add_edge("handle_missing_values", "describe_data")
-workflow.add_edge("remove_outliers", "describe_data")
-workflow.add_edge("remove_outliers_and_fill_missing_data", "describe_data")
+workflow.add_conditional_edges("remove_outliers", route_after_outliers, {
+    "handle_missing_values": "handle_missing_values",
+    "describe_data": "describe_data",
+})
 workflow.add_edge("describe_data", "output_results")
 workflow.add_edge("output_results", END)
 
