@@ -156,12 +156,12 @@ def route_action(state: DataState) -> str:
         "remove_outliers_and_clean_missing": "remove_outliers",
         "none": "describe_data",
     }
-    return mapping.get(state["action"], "describe_data")
+    return mapping.get(state.action, "describe_data")
 
 
 def route_after_outliers(state: DataState) -> str:
     """After removing outliers, also fill missing values if that was the combined action."""
-    if state["action"] == "remove_outliers_and_clean_missing":
+    if state.action == "remove_outliers_and_clean_missing":
         return "handle_missing_values"
     return "describe_data"
 
